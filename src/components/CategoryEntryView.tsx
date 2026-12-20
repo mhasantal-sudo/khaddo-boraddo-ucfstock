@@ -347,6 +347,7 @@ interface CategoryEntryViewProps {
   ) => ActionResult;
   onDeleteProject?: (id: string) => void;
   onOpenPendingProjectsWorkspace?: () => void;
+  onOpenChallanScan?: () => void;
 }
 
 type StepKey = 'ministry' | 'dc' | 'sub' | 'do';
@@ -458,8 +459,11 @@ export const CategoryEntryView: React.FC<CategoryEntryViewProps> = ({
   onUpdateProject,
   onDeleteProject,
   onOpenPendingProjectsWorkspace,
+  onOpenChallanScan,
 }) => {
   const meta = CATEGORY_BY_NAME[selectedCategory];
+  const isOmsGeneralDirectFlow =
+    selectedCategory === 'ওএমএস সাধারণ' && Boolean(onSaveOmsDirectAllocation);
   const [entryMode, setEntryMode] = useState<EntryMode>('category');
   const [showCatGrid, setShowCatGrid] = useState(false);
   const [officeTab, setOfficeTab] = useState<OfficeTabKey>('ministry');
@@ -471,8 +475,8 @@ export const CategoryEntryView: React.FC<CategoryEntryViewProps> = ({
     setSelectedFy(controlledFy || defaultFy);
   }, [controlledFy, defaultFy]);
   const [activeStep, setActiveStep] = useState<StepKey>(() => {
-    if (lockedStage === 'dc') return meta.requiresDC ? 'dc' : 'sub';
-    if (lockedStage === 'uno' || lockedStage === 'ucf') return 'sub';
+    if (lockedStage === 'dc') return meta.requiresDC || isOmsGeneralDirectFlow ? 'dc' : 'sub';
+    if (lockedStage === 'uno' || lockedStage === 'ucf') return isOmsGeneralDirectFlow ? 'dc' : 'sub';
     return 'ministry';
   });
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
@@ -860,34 +864,60 @@ export const CategoryEntryView: React.FC<CategoryEntryViewProps> = ({
   );
 
   const stepDefs = useMemo(
-    () => [
-      {
-        key: 'ministry' as StepKey,
-        label: `১. ${meta.flowType === 'ep' ? 'বিভাগীয় / মন্ত্রণালয়' : 'মন্ত্রণালয়'} (${formatBnInt(catMinistryList.length)})`,
-      },
-      ...(meta.requiresDC
+    () =>
+      isOmsGeneralDirectFlow
         ? [
+            {
+              key: 'ministry' as StepKey,
+              label: `১. মন্ত্রণালয় (${formatBnInt(catMinistryList.length)})`,
+            },
             {
               key: 'dc' as StepKey,
-              label: `২. ${dcStageLabel}${meta.supportsProjects ? ' ও প্রকল্প' : ''} (${formatBnInt(catDCList.length)})`,
+              label: `২. আঞ্চলিক / জেলা খাদ্য নিয়ন্ত্রক (${formatBnInt(catDCList.length)})`,
             },
+            ...(hasEmbeddedDo
+              ? [
+                  {
+                    key: 'do' as StepKey,
+                    label: '৩. চালান ও ডিও ইস্যু',
+                  },
+                ]
+              : []),
           ]
-        : []),
-      {
-        key: 'sub' as StepKey,
-        label: `${meta.requiresDC ? '৩.' : '২.'} ${meta.flowType.startsWith('dealer') || meta.flowType === 'ep' ? 'ইউসিএফ' : 'ইউএনও'}`,
-      },
-      ...(hasEmbeddedDo
-        ? [
+        : [
             {
-              key: 'do' as StepKey,
-              label: `${meta.requiresDC ? '৪.' : '৩.'} ডিও ইস্যু`,
+              key: 'ministry' as StepKey,
+              label: `১. ${meta.flowType === 'ep' ? 'বিভাগীয় / মন্ত্রণালয়' : 'মন্ত্রণালয়'} (${formatBnInt(catMinistryList.length)})`,
             },
-          ]
-        : []),
-    ],
-    [meta, catMinistryList.length, catDCList.length, hasEmbeddedDo]
+            ...(meta.requiresDC
+              ? [
+                  {
+                    key: 'dc' as StepKey,
+                    label: `২. ${dcStageLabel}${meta.supportsProjects ? ' ও প্রকল্প' : ''} (${formatBnInt(catDCList.length)})`,
+                  },
+                ]
+              : []),
+            {
+              key: 'sub' as StepKey,
+              label: `${meta.requiresDC ? '৩.' : '২.'} ${meta.flowType.startsWith('dealer') || meta.flowType === 'ep' ? 'ইউসিএফ' : 'ইউএনও'}`,
+            },
+            ...(hasEmbeddedDo
+              ? [
+                  {
+                    key: 'do' as StepKey,
+                    label: `${meta.requiresDC ? '৪.' : '৩.'} ডিও ইস্যু`,
+                  },
+                ]
+              : []),
+          ],
+    [meta, catMinistryList.length, catDCList.length, hasEmbeddedDo, isOmsGeneralDirectFlow, dcStageLabel]
   );
+
+  useEffect(() => {
+    if (isOmsGeneralDirectFlow && activeStep === 'sub') {
+      setActiveStep('dc');
+    }
+  }, [isOmsGeneralDirectFlow, activeStep]);
 
   const scrollToStep = useCallback(
     (step: StepKey, instant = false) => {
@@ -5019,16 +5049,6 @@ export const CategoryEntryView: React.FC<CategoryEntryViewProps> = ({
             )}
           </div>
 
-          {selectedCategory === 'ওএমএস সাধারণ' && onSaveOmsDirectAllocation && (
-            <div className="mb-4">
-              <OmsGeneralDirectEntryPanel
-                db={db}
-                onSaveOmsDirectAllocation={onSaveOmsDirectAllocation}
-                onDeleteDealerSub={onDeleteDealerSub}
-              />
-            </div>
-          )}
-
           {/* Horizontally Swipeable Multi-Step Pager */}
           <div
             ref={entryPagerRef}
@@ -5337,13 +5357,24 @@ export const CategoryEntryView: React.FC<CategoryEntryViewProps> = ({
               </div>
             </div>
 
-            {/* STEP 2: DC ALLOCATION (+ OPTIONAL PROJECTS) */}
-            {meta.requiresDC && (
+            {/* STEP 2: DC ALLOCATION (+ OPTIONAL PROJECTS) / OMS GENERAL RC-DC DIRECT ENTRY */}
+            {(meta.requiresDC || isOmsGeneralDirectFlow) && (
               <div
                 className={`w-full shrink-0 snap-center snap-always ${
                   activeStep === 'dc' ? '' : 'max-h-[68vh] overflow-hidden opacity-90'
                 }`}
               >
+                {isOmsGeneralDirectFlow ? (
+                  <OmsGeneralDirectEntryPanel
+                    db={db}
+                    ministryList={catMinistryList}
+                    getMinistryUsage={getMinistryUsage}
+                    onSaveOmsDirectAllocation={onSaveOmsDirectAllocation!}
+                    onDeleteDealerSub={onDeleteDealerSub}
+                    onOpenChallanScan={onOpenChallanScan}
+                    onOpenDoStep={hasEmbeddedDo ? () => scrollToStep('do') : onOpenDOIssue}
+                  />
+                ) : (
                 <div className="space-y-4">
                   <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
                 <form
@@ -6239,10 +6270,12 @@ export const CategoryEntryView: React.FC<CategoryEntryViewProps> = ({
                 </div>
               </div>
               </div>
+                )}
               </div>
             )}
 
-            {/* STEP 3: UNO / UCF SUBALLOCATION */}
+            {/* STEP 3: UNO / UCF SUBALLOCATION (skipped for ওএমএস সাধারণ RC/DC direct flow) */}
+            {!isOmsGeneralDirectFlow && (
             <div
               className={`w-full shrink-0 snap-center snap-always ${
                 activeStep === 'sub' ? '' : 'max-h-[68vh] overflow-hidden opacity-90'
@@ -9770,6 +9803,7 @@ export const CategoryEntryView: React.FC<CategoryEntryViewProps> = ({
                 );
               })()}
             </div>
+            )}
 
             {/* STEP 4: EMBEDDED CATEGORY DO ISSUE */}
             {hasEmbeddedDo && (
@@ -9778,6 +9812,23 @@ export const CategoryEntryView: React.FC<CategoryEntryViewProps> = ({
                   activeStep === 'do' ? '' : 'max-h-[68vh] overflow-hidden opacity-90'
                 }`}
               >
+                {isOmsGeneralDirectFlow && (
+                  <div className="mb-3 rounded-xl border border-sky-200 bg-sky-50 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-sky-950">
+                    <span>
+                      <strong>সরাসরি চালান ও ডিও ধাপ:</strong> আঞ্চলিক/জেলা খাদ্য নিয়ন্ত্রকের বরাদ্দ থেকে ডিলার তালিকা নিচে সরাসরি চলে এসেছে (ইউসিএফ এন্ট্রি প্রয়োজন নেই)। চালান স্ক্যান হয়ে আসলেই এখান থেকে ডিও ইস্যু করা যাবে।
+                    </span>
+                    {onOpenChallanScan && (
+                      <button
+                        type="button"
+                        onClick={onOpenChallanScan}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-sky-700 hover:bg-sky-800 px-3 py-1.5 text-xs font-extrabold text-white cursor-pointer shrink-0"
+                      >
+                        <ScanText className="h-3.5 w-3.5" />
+                        <span>চালান স্ক্যান করুন</span>
+                      </button>
+                    )}
+                  </div>
+                )}
                 <DOWorkspaceView
                   db={db}
                   activeTab="do-issue"

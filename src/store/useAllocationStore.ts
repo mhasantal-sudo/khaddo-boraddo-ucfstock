@@ -2011,6 +2011,16 @@ export function useAllocationStore() {
         .filter((m) => m.category === category)
         .map((rec) => ({ rec, date: rec.memoDate || rec.createdAt }));
 
+      const omsGenDcMemos =
+        category === 'ওএমএস সাধারণ'
+          ? new Set(
+              db.dcAllocations
+                .filter((d) => d.category === 'ওএমএস সাধারণ')
+                .map((d) => normMemoNo(d.dcMemo))
+                .filter(Boolean)
+            )
+          : null;
+
       const minDownstreams = meta.requiresDC
         ? db.dcAllocations
             .filter((d) => d.category === category)
@@ -2019,21 +2029,42 @@ export function useAllocationStore() {
               qty: Number(d.allocationQty) || 0,
               date: d.dcMemoDate || d.createdAt,
             }))
-        : meta.flowType === 'vwb'
-          ? db.unoSuballocations
-              .filter((u) => u.category === category)
-              .map((u) => ({
-                memoKey: u.ministryMemo || u.dcMemo,
-                qty: Number(u.allocationQty) || 0,
-                date: u.unoDate || u.createdAt,
-              }))
-          : db.dealerSuballocations
-              .filter((s) => s.category === category)
-              .map((s) => ({
-                memoKey: s.sourceMemo,
-                qty: Number(s.allocationQty) || 0,
-                date: s.unoDate || s.createdAt,
-              }));
+        : category === 'ওএমএস সাধারণ' && omsGenDcMemos && omsGenDcMemos.size > 0
+          ? [
+              ...db.dcAllocations
+                .filter((d) => d.category === 'ওএমএস সাধারণ')
+                .map((d) => ({
+                  memoKey: d.ministryMemo,
+                  qty: Number(d.allocationQty) || 0,
+                  date: d.dcMemoDate || d.createdAt,
+                })),
+              ...db.dealerSuballocations
+                .filter(
+                  (s) =>
+                    s.category === 'ওএমএস সাধারণ' &&
+                    !omsGenDcMemos.has(normMemoNo(s.sourceMemo))
+                )
+                .map((s) => ({
+                  memoKey: s.sourceMemo,
+                  qty: Number(s.allocationQty) || 0,
+                  date: s.unoDate || s.createdAt,
+                })),
+            ]
+          : meta.flowType === 'vwb'
+            ? db.unoSuballocations
+                .filter((u) => u.category === category)
+                .map((u) => ({
+                  memoKey: u.ministryMemo || u.dcMemo,
+                  qty: Number(u.allocationQty) || 0,
+                  date: u.unoDate || u.createdAt,
+                }))
+            : db.dealerSuballocations
+                .filter((s) => s.category === category)
+                .map((s) => ({
+                  memoKey: s.sourceMemo,
+                  qty: Number(s.allocationQty) || 0,
+                  date: s.unoDate || s.createdAt,
+                }));
 
       allocatePool(mins, minDownstreams, (m) => m.memoNo, minById, hasKernelInCat);
 

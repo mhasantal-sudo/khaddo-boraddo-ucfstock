@@ -2239,6 +2239,7 @@ function MainApplication() {
                     setDoTab('do-issue');
                     setSection('do');
                   }}
+                  onOpenChallanScan={() => openAiStudio('ocr')}
                   isProjectUnlocked={isProjectUnlocked}
                   onUnlockProjectEntry={() => setIsProjectUnlocked(true)}
                   onLockProjectEntry={() => setIsProjectUnlocked(false)}

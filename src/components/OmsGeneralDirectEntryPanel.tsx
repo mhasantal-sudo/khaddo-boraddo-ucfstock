@@ -1,5 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
+  ArrowRight,
   Building2,
   CalendarPlus,
   CheckCircle2,
@@ -38,6 +39,11 @@ interface OmsDirectDraftRow {
 
 export interface OmsGeneralDirectEntryPanelProps {
   db: AllocationDatabase;
+  ministryList?: AllocationDatabase['ministryAllocations'];
+  getMinistryUsage?: (
+    category: AllocationDatabase['ministryAllocations'][number]['category'],
+    memoNo: string
+  ) => { total: number; used: number; remaining: number };
   onSaveOmsDirectAllocation: (payload: {
     memoNo: string;
     memoDate: string;
@@ -54,6 +60,8 @@ export interface OmsGeneralDirectEntryPanelProps {
     }>;
   }) => ActionResult;
   onDeleteDealerSub?: (id: string) => void;
+  onOpenChallanScan?: () => void;
+  onOpenDoStep?: () => void;
 }
 
 function makeRowId(): string {
@@ -105,8 +113,12 @@ function appendSaleDateToken(existing: string, isoDate: string): string {
 
 export const OmsGeneralDirectEntryPanel: React.FC<OmsGeneralDirectEntryPanelProps> = ({
   db,
+  ministryList,
+  getMinistryUsage,
   onSaveOmsDirectAllocation,
   onDeleteDealerSub,
+  onOpenChallanScan,
+  onOpenDoStep,
 }) => {
   const defaultPlace = useMemo(() => {
     const recv = (db.officer.recvPlace || '').trim();
@@ -454,15 +466,34 @@ export const OmsGeneralDirectEntryPanel: React.FC<OmsGeneralDirectEntryPanelProp
 
         <div className="lg:col-span-3">
           <label className="block text-[11px] font-bold text-slate-700 mb-1">
-            মন্ত্রণালয় সূত্র স্মারক (ঐচ্ছিক)
+            মন্ত্রণালয় স্মারক (ধাপ ১ থেকে)
           </label>
-          <input
-            type="text"
-            value={ministryMemoRef}
-            onChange={(e) => setMinistryMemoRef(e.target.value)}
-            placeholder="উল্লেখ থাকলে লিখুন"
-            className="w-full rounded-lg border border-sky-200 bg-white px-2.5 py-2 text-xs"
-          />
+          {ministryList && ministryList.length > 0 ? (
+            <select
+              value={ministryMemoRef}
+              onChange={(e) => setMinistryMemoRef(e.target.value)}
+              className="w-full rounded-lg border border-sky-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-900"
+            >
+              <option value="">মন্ত্রণালয় স্মারক নির্বাচন করুন (ঐচ্ছিক)</option>
+              {ministryList.map((m) => {
+                const u = getMinistryUsage ? getMinistryUsage('ওএমএস সাধারণ', m.memoNo) : null;
+                return (
+                  <option key={m.id} value={m.memoNo}>
+                    {toBnDigits(m.memoNo)} [{m.grain}]
+                    {u ? ` (অবশিষ্ট: ${formatBnQty(u.remaining)} মে.টন)` : ''}
+                  </option>
+                );
+              })}
+            </select>
+          ) : (
+            <input
+              type="text"
+              value={ministryMemoRef}
+              onChange={(e) => setMinistryMemoRef(e.target.value)}
+              placeholder="উল্লেখ থাকলে লিখুন"
+              className="w-full rounded-lg border border-sky-200 bg-white px-2.5 py-2 text-xs"
+            />
+          )}
         </div>
       </div>
 
@@ -711,16 +742,71 @@ export const OmsGeneralDirectEntryPanel: React.FC<OmsGeneralDirectEntryPanelProp
 
       {feedback && (
         <div
-          className={`rounded-xl border px-3 py-2 text-xs font-bold flex items-center gap-1.5 ${
+          className={`rounded-xl border px-3 py-2.5 text-xs font-bold flex flex-wrap items-center justify-between gap-2 ${
             feedback.ok
               ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
               : 'border-rose-300 bg-rose-50 text-rose-900'
           }`}
         >
-          {feedback.ok && <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" />}
-          <span>{feedback.text}</span>
+          <div className="flex items-center gap-1.5">
+            {feedback.ok && <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" />}
+            <span>{feedback.text}</span>
+          </div>
+          {feedback.ok && (onOpenChallanScan || onOpenDoStep) && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {onOpenChallanScan && (
+                <button
+                  type="button"
+                  onClick={onOpenChallanScan}
+                  className="inline-flex items-center gap-1 rounded-lg border border-sky-300 bg-white hover:bg-sky-50 px-2.5 py-1 text-[11px] font-extrabold text-sky-900 cursor-pointer"
+                >
+                  <ScanLine className="h-3.5 w-3.5" />
+                  <span>চালান স্ক্যান করুন</span>
+                </button>
+              )}
+              {onOpenDoStep && (
+                <button
+                  type="button"
+                  onClick={onOpenDoStep}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#E2136E] hover:bg-[#B80D58] px-2.5 py-1 text-[11px] font-extrabold text-white cursor-pointer"
+                >
+                  <span>চালান ও ডিও ইস্যু ধাপ</span>
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          )}
         </div>
       )}
+
+      <div className="rounded-lg border border-sky-200/80 bg-white/80 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-700">
+        <span>
+          <strong>ওএমএস সাধারণ ধাপ:</strong> মন্ত্রণালয় এন্ট্রি → আঞ্চলিক/জেলা খাদ্য নিয়ন্ত্রক এন্ট্রি → সরাসরি চালান স্ক্যান ও ডিও ইস্যু (কোনো ইউসিএফ এন্ট্রি প্রয়োজন নেই)।
+        </span>
+        {(onOpenChallanScan || onOpenDoStep) && (
+          <div className="flex items-center gap-1.5">
+            {onOpenChallanScan && (
+              <button
+                type="button"
+                onClick={onOpenChallanScan}
+                className="inline-flex items-center gap-1 rounded-lg border border-sky-300 bg-sky-50 hover:bg-sky-100 px-2.5 py-1 font-bold text-sky-900 cursor-pointer"
+              >
+                <ScanLine className="h-3 w-3" />
+                <span>চালান স্ক্যান</span>
+              </button>
+            )}
+            {onOpenDoStep && (
+              <button
+                type="button"
+                onClick={onOpenDoStep}
+                className="inline-flex items-center gap-1 rounded-lg border border-rose-300 bg-rose-50 hover:bg-rose-100 px-2.5 py-1 font-bold text-[#E2136E] cursor-pointer"
+              >
+                <span>ডিও ইস্যু →</span>
+              </button>
+            )}
+          </div>
+        )}
+      </div>
 
       {/* Recent Saved RC/DC OMS General Entries */}
       {recentDirectOms.length > 0 && (

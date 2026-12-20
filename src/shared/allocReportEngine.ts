@@ -5145,11 +5145,12 @@ export function getPendingDORecipients(db: AllocationDatabase) {
   for (const s of db.dealerSuballocations) {
     const remaining = remainingBySubKey.get(`ds:${s.id}`) ?? s.allocationQty;
     const catMeta = CATEGORY_BY_NAME[s.category];
-    const dcRec = catMeta?.requiresDC
-      ? db.dcAllocations.find(
-          (d) => d.category === s.category && memosLikelyMatch(d.dcMemo, s.sourceMemo)
-        )
-      : undefined;
+    const dcRec =
+      catMeta?.requiresDC || s.category === 'ওএমএস সাধারণ'
+        ? db.dcAllocations.find(
+            (d) => d.category === s.category && memosLikelyMatch(d.dcMemo, s.sourceMemo)
+          )
+        : undefined;
     const minMemoResolved = dcRec ? dcRec.ministryMemo : s.sourceMemo;
     const eps = qtyToleranceByGrain(isKernelSub(s.category, minMemoResolved) ? 'কার্নেল' : undefined);
     if (remaining > eps) {
