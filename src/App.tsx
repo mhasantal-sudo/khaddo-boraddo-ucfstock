@@ -2214,6 +2214,7 @@ function MainApplication() {
                   onDeleteDC={store.deleteDCAllocation}
                   onAddProjectsToDC={store.addProjectsToDC}
                   onSaveDealerBatch={store.saveDealerSuballocationBatch}
+                  onSaveOmsDirectAllocation={store.saveOmsDirectAllocation}
                   onUpdateDealerSub={store.updateDealerSuballocation}
                   onDeleteDealerSub={store.deleteDealerSuballocation}
                   onSaveUNOBatch={store.saveUNOSuballocationBatch}

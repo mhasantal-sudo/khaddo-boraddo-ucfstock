@@ -314,6 +314,7 @@ export interface DCAllocation {
   dcMemo: string;
   dcMemoDate: string;
   allocationQty: number;
+  issuingOffice?: string;
   comment?: string;
   scannedLetterId?: string;
   createdAt: string;
@@ -325,6 +326,8 @@ export interface DealerSuballocation {
   sourceMemo: string;
   unoMemo: string;
   unoDate: string;
+  issuingOffice?: string;
+  saleDates?: string;
   dealerName: string;
   unionName: string;
   salesCenter: string;

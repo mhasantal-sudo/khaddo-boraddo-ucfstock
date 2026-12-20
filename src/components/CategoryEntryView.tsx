@@ -47,6 +47,7 @@ import {
   type OfficerProfileSettings,
   type RegisterId,
 } from '../types/allocation';
+import { OmsGeneralDirectEntryPanel } from './OmsGeneralDirectEntryPanel';
 import {
   bnToEnDigits,
   formatBnDate,
@@ -207,6 +208,21 @@ interface CategoryEntryViewProps {
       totalAmount: number;
       taxAmount: number;
       comment?: string;
+    }>;
+  }) => ActionResult;
+  onSaveOmsDirectAllocation?: (payload: {
+    memoNo: string;
+    memoDate: string;
+    issuingOffice: string;
+    ministryMemo?: string;
+    comment?: string;
+    rows: Array<{
+      dealerName: string;
+      unionName: string;
+      salesCenter: string;
+      allocationQty: number;
+      saleDates?: string;
+      cardCount?: number;
     }>;
   }) => ActionResult;
   onUpdateDealerSub?: (
@@ -418,6 +434,7 @@ export const CategoryEntryView: React.FC<CategoryEntryViewProps> = ({
   onDeleteDC,
   onAddProjectsToDC,
   onSaveDealerBatch,
+  onSaveOmsDirectAllocation,
   onUpdateDealerSub,
   onDeleteDealerSub,
   onSaveUNOBatch,
@@ -5001,6 +5018,16 @@ export const CategoryEntryView: React.FC<CategoryEntryViewProps> = ({
               </button>
             )}
           </div>
+
+          {selectedCategory === 'ওএমএস সাধারণ' && onSaveOmsDirectAllocation && (
+            <div className="mb-4">
+              <OmsGeneralDirectEntryPanel
+                db={db}
+                onSaveOmsDirectAllocation={onSaveOmsDirectAllocation}
+                onDeleteDealerSub={onDeleteDealerSub}
+              />
+            </div>
+          )}
 
           {/* Horizontally Swipeable Multi-Step Pager */}
           <div

@@ -166,6 +166,8 @@ export interface AllocationStageOcrResult {
   memoNo: string;
   memoDateIso: string;
   sourceMemoHint: string;
+  issuingOffice?: string;
+  saleDates?: string;
   allocationQtyMt: number;
   grain: string;
   phase: number;
@@ -179,6 +181,7 @@ export interface AllocationStageOcrResult {
     projectName: string;
     cardCount: number;
     allocationQtyMt: number;
+    saleDates?: string;
   }>;
 }
 

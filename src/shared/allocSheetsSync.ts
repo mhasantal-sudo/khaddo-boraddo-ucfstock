@@ -76,6 +76,23 @@ import { DEFAULT_OFFICE_ID, getActiveOfficeId } from './officeProfiles';
 
 const SHEETS_API_BASE = 'https://sheets.googleapis.com/v4/spreadsheets';
 
+export class MissingSheetTabsError extends Error {
+  public readonly sheetTitle: string;
+  public readonly tabsFound: string[];
+  constructor(message: string, sheetTitle: string, tabsFound: string[]) {
+    super(message);
+    this.name = 'MissingSheetTabsError';
+    this.sheetTitle = sheetTitle;
+    this.tabsFound = tabsFound;
+  }
+}
+
+export function isMissingSheetTabsError(err: unknown): err is MissingSheetTabsError {
+  if (err instanceof MissingSheetTabsError) return true;
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return msg.includes('কাঙ্ক্ষিত ট্যাব পাওয়া যায়নি') || msg.includes('কাঙ্ক্ষিত ট্যাব পাওয়া যায়নি');
+}
+
 export const ALLOC_SHEET_TABS = {
   ministry: {
     name: 'Ministry_Allocation',
@@ -118,7 +135,7 @@ export const ALLOC_SHEET_TABS = {
       'ডিসি_বরাদ্দ_এন্ট্রি',
       'ডিসি',
     ],
-    headers: ['category', 'ministryMemo', 'dcMemo', 'dcDate', 'allocationQty', 'createdAt', 'id', 'comment'],
+    headers: ['category', 'ministryMemo', 'dcMemo', 'dcDate', 'allocationQty', 'createdAt', 'id', 'comment', 'issuingOffice'],
   },
   dealerSub: {
     name: 'Dealer_Suballocation',
@@ -143,7 +160,7 @@ export const ALLOC_SHEET_TABS = {
       'ইউসিএফ_উপবরাদ্দ',
       'উপবরাদ্দ',
     ],
-    headers: ['category', 'sourceMemo', 'unoMemo', 'date', 'dealerName', 'unionName', 'salesCenter', 'cardCount', 'unusedCards', 'allocationQty', 'totalAmount', 'taxAmount', 'createdAt', 'id', 'openingStock', 'comment'],
+    headers: ['category', 'sourceMemo', 'unoMemo', 'date', 'dealerName', 'unionName', 'salesCenter', 'cardCount', 'unusedCards', 'allocationQty', 'totalAmount', 'taxAmount', 'createdAt', 'id', 'openingStock', 'comment', 'issuingOffice', 'saleDates'],
   },
   grProjects: {
     name: 'GR_Project',
@@ -1184,6 +1201,7 @@ export function buildAllocationDbFromRawTables(
         dcMemo,
         dcMemoDate: parseDateStr(pickField(o, ['dcdate', 'dcmemodate', 'date', 'তারিখ', 'createdat']), dcDatePref),
         allocationQty: pickNum(o, ['allocationqty', 'qty', 'quantity', 'পরিমাণ', 'বরাদ্দ']),
+        issuingOffice: pickField(o, ['issuingoffice', 'office', 'sourceoffice', 'দপ্তর', 'প্রেরকদপ্তর', 'কার্যালয়']) || undefined,
         comment: pickField(o, ['comment', 'note', 'notes', 'remarks', 'remark', 'description', 'মন্তব্য', 'বিবরণ']) || undefined,
         createdAt: pickField(o, ['createdat']) || new Date().toISOString(),
       };
@@ -1212,6 +1230,8 @@ export function buildAllocationDbFromRawTables(
         allocationQty: pickNum(o, ['allocationqty', 'qty', 'quantity', 'পরিমাণ', 'উপবরাদ্দ']),
         totalAmount: pickNum(o, ['totalamount', 'amount', 'টাকা', 'মোটটাকা']),
         taxAmount: pickNum(o, ['taxamount', 'tax', 'আয়কর']),
+        issuingOffice: pickField(o, ['issuingoffice', 'office', 'sourceoffice', 'দপ্তর', 'প্রেরকদপ্তর', 'কার্যালয়']) || undefined,
+        saleDates: pickField(o, ['saledates', 'saledate', 'sellingdate', 'sellingdates', 'বিক্রয়েরতারিখ', 'বিক্রয়তারিখ']) || undefined,
         comment: pickField(o, ['comment', 'note', 'notes', 'remarks', 'remark', 'description', 'মন্তব্য', 'বিবরণ']) || undefined,
         createdAt: pickField(o, ['createdat']) || new Date().toISOString(),
       };
@@ -2844,8 +2864,10 @@ export async function fetchAllocationFromPublicSheet(
   );
 
   if (matchedTabs.size === 0 && meta.sheetTitles.length > 0) {
-    throw new Error(
-      `"${meta.title}" শিটে বরাদ্দ/ডিও-এর কাঙ্ক্ষিত ট্যাব পাওয়া যায়নি (পাওয়া ট্যাব: ${meta.sheetTitles.slice(0, 6).join(', ')}).`
+    throw new MissingSheetTabsError(
+      `"${meta.title}" শিটে বরাদ্দ/ডিও-এর কাঙ্ক্ষিত ট্যাব পাওয়া যায়নি (পাওয়া ট্যাব: ${meta.sheetTitles.slice(0, 6).join(', ')}).`,
+      meta.title,
+      meta.sheetTitles
     );
   }
 
@@ -4258,8 +4280,10 @@ export async function fetchAllocationFromAppsScript(
   }
 
   if (matchedTabs.size === 0 && sheetTitles.length > 0) {
-    throw new Error(
-      `"${sheetTitle}" শিটে বরাদ্দ/ডিও-এর কাঙ্ক্ষিত ট্যাব পাওয়া যায়নি (পাওয়া ট্যাব: ${sheetTitles.slice(0, 6).join(', ')}).`
+    throw new MissingSheetTabsError(
+      `"${sheetTitle}" শিটে বরাদ্দ/ডিও-এর কাঙ্ক্ষিত ট্যাব পাওয়া যায়নি (পাওয়া ট্যাব: ${sheetTitles.slice(0, 6).join(', ')}).`,
+      sheetTitle,
+      sheetTitles
     );
   }
 
@@ -5153,8 +5177,10 @@ export async function fetchAllocationFromOAuthSheet(
   }
 
   if (matchedTabs.size === 0 && meta.sheetTitles.length > 0) {
-    throw new Error(
-      `"${meta.title}" শিটে বরাদ্দ/ডিও-এর কাঙ্ক্ষিত ট্যাব পাওয়া যায়নি (পাওয়া ট্যাব: ${meta.sheetTitles.slice(0, 6).join(', ')}).`
+    throw new MissingSheetTabsError(
+      `"${meta.title}" শিটে বরাদ্দ/ডিও-এর কাঙ্ক্ষিত ট্যাব পাওয়া যায়নি (পাওয়া ট্যাব: ${meta.sheetTitles.slice(0, 6).join(', ')}).`,
+      meta.title,
+      meta.sheetTitles
     );
   }
 
@@ -5319,6 +5345,7 @@ const TAB_COLUMN_ALIASES: Record<AllocationTabKey, Record<string, string[]>> = {
     dcMemo: ['dcmemo', 'memono', 'memo', 'ডিসিস্মারক', 'জেলাপ্রশাসকস্মারক', 'স্মারক', 'স্মারকনং'],
     dcDate: ['dcdate', 'dcmemodate', 'memodate', 'date', 'orderdate', 'তারিখ', 'স্মারকতারিখ', 'ডিসিতারিক', 'ডিসিতারিখ'],
     allocationQty: ['allocationqty', 'qty', 'quantity', 'amountmt', 'mt', 'পরিমাণ', 'পরিমাণমেটন', 'বরাদ্দ', 'বরাদ্দপরিমাণ', 'বরাদ্দেরপরিমাণ'],
+    issuingOffice: ['issuingoffice', 'office', 'sourceoffice', 'দপ্তর', 'প্রেরকদপ্তর', 'কার্যালয়'],
     comment: ['comment', 'note', 'notes', 'remarks', 'remark', 'description', 'মন্তব্য', 'বিবরণ'],
     createdAt: ['createdat', 'timestamp', 'updatedat', 'created'],
   },
@@ -5337,6 +5364,8 @@ const TAB_COLUMN_ALIASES: Record<AllocationTabKey, Record<string, string[]>> = {
     allocationQty: ['allocationqty', 'qty', 'quantity', 'subqty', 'mt', 'পরিমাণ', 'পরিমাণমেটন', 'উপবরাদ্দ', 'বরাদ্দ'],
     totalAmount: ['totalamount', 'amount', 'price', 'টাকা', 'মোটটাকা'],
     taxAmount: ['taxamount', 'tax', 'incometax', 'আয়কর'],
+    issuingOffice: ['issuingoffice', 'office', 'sourceoffice', 'দপ্তর', 'প্রেরকদপ্তর', 'কার্যালয়'],
+    saleDates: ['saledates', 'saledate', 'sellingdate', 'sellingdates', 'বিক্রয়েরতারিখ', 'বিক্রয়তারিখ'],
     comment: ['comment', 'note', 'notes', 'remarks', 'remark', 'description', 'মন্তব্য', 'বিবরণ'],
     createdAt: ['createdat', 'timestamp', 'updatedat', 'created'],
   },
@@ -7124,6 +7153,7 @@ export function buildAllocationSheetPayloads(
           r.createdAt,
           r.id,
           r.comment ?? '',
+          r.issuingOffice ?? '',
         ]),
       ],
     },
@@ -7154,6 +7184,8 @@ export function buildAllocationSheetPayloads(
           r.id,
           r.openingStock ?? '',
           r.comment ?? '',
+          r.issuingOffice ?? '',
+          r.saleDates ?? '',
         ]),
       ],
     },

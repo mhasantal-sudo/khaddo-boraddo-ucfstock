@@ -495,7 +495,9 @@ export const AllocationSettingsView: React.FC<AllocationSettingsViewProps> = ({
   } | null>(null);
   const [showMainGasCode, setShowMainGasCode] = useState(false);
   const [copiedMainGasCode, setCopiedMainGasCode] = useState(false);
-  const [gasCodeMode, setGasCodeMode] = useState<'append' | 'standalone'>('append');
+  const [gasCodeMode, setGasCodeMode] = useState<'append' | 'standalone'>(() =>
+    isStandalone || !isDefaultOffice ? 'standalone' : 'append'
+  );
   const activeMainGasCode = useMemo(
     () => buildMainAppsScriptCode(sheetInput, gasCodeMode === 'standalone'),
     [sheetInput, gasCodeMode]
@@ -1579,6 +1581,11 @@ export const AllocationSettingsView: React.FC<AllocationSettingsViewProps> = ({
                   placeholder="https://script.google.com/macros/s/.../exec"
                   className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
                 />
+                {(isStandalone || !isDefaultOffice) && !mainGasUrlInput.trim() && (
+                  <div className="rounded-lg border border-amber-200 bg-amber-50/80 px-2.5 py-2 text-[11px] text-amber-950 leading-relaxed">
+                    <strong>নতুন ইমেইল ও নতুন শিটের জন্য জরুরি:</strong> Google-এর নিরাপত্তার কারণে শুধু শিটের লিংক দিয়ে কোনো অ্যাপ সরাসরি ট্যাব তৈরি বা সেভ করতে পারে না। Google Sign-In ছাড়াই চালাতে নতুন শিটের <strong>Extensions → Apps Script</strong> খুলে নিচের <strong>«নতুন আলাদা প্রজেক্ট»</strong> কোডটি Deploy করে পাওয়া <code>/exec</code> লিংক এখানে দিন — তারপর সিঙ্ক চাপলেই সব ট্যাব অটো তৈরি হয়ে যাবে।
+                  </div>
+                )}
 
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
@@ -1640,6 +1647,8 @@ export const AllocationSettingsView: React.FC<AllocationSettingsViewProps> = ({
                         )।
                       </li>
                       <li>
+                        আপনার নতুন Google Sheet খুলে উপরে{' '}
+                        <span className="font-semibold">Extensions → Apps Script</span> ক্লিক করুন (অথবা{' '}
                         <a
                           href="https://script.google.com/home/start"
                           target="_blank"
@@ -1648,7 +1657,8 @@ export const AllocationSettingsView: React.FC<AllocationSettingsViewProps> = ({
                         >
                           script.google.com
                         </a>{' '}
-                        ওপেন করে <span className="font-semibold">New Project</span> তৈরি করুন → নিচের কোডটি কপি করে পুরোটা পেস্ট করে Save করুন।
+                        থেকে <span className="font-semibold">New Project</span> তৈরি করুন) → আগের খালি{' '}
+                        <span className="font-mono">myFunction()</span> মুছে নিচের কোডটি পুরোটা পেস্ট করে Save করুন।
                       </li>
                       <li>
                         <span className="font-semibold">Deploy → New deployment → Web app</span> বেছে{' '}

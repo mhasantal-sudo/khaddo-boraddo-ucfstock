@@ -127,6 +127,7 @@ const LEAF_COL_WEIGHT: Record<string, number> = {
   project: 23,
   union: 7.5,
   dealer: 13.5,
+  saleDates: 10.5,
   recipient: 13.5,
   cards: 5.5,
   cardsQty: 8.5,
@@ -1820,6 +1821,7 @@ export function buildRegisterData(
   if (catMeta.flowType === 'dealer_food' || catMeta.flowType === 'dealer_oms') {
     const isFood = catMeta.flowType === 'dealer_food';
     const isTCB = catMeta.requiresDC;
+    const isOmsGen = category === 'ওএমএস সাধারণ';
     const unionOrder = db.officer.unions || [];
 
     const columns: RegisterColumnGroup[] = [
@@ -1827,8 +1829,14 @@ export function buildRegisterData(
       ...(isTCB
         ? [{ label: label('dc', 'ডিসি বরাদ্দ\n(স্মারক, ◷, ⊕ ও ⊖)'), leaf: { key: 'dc', label: label('dc', 'ডিসি বরাদ্দ'), align: 'left' as const } }]
         : []),
-      { label: label('uno', 'ইউসিএফ উপবরাদ্দ\n(স্মারক, ◷, ⊕ ও ⊖)'), leaf: { key: 'uno', label: label('uno', 'ইউসিএফ উপবরাদ্দ'), align: 'left' } },
+      {
+        label: label('uno', isOmsGen ? 'আঞ্চলিক / জেলা খাদ্য / ইউসিএফ\n(স্মারক, ◷, ⊕ ও ⊖)' : 'ইউসিএফ উপবরাদ্দ\n(স্মারক, ◷, ⊕ ও ⊖)'),
+        leaf: { key: 'uno', label: label('uno', isOmsGen ? 'আঞ্চলিক/জেলা খাদ্য/ইউসিএফ' : 'ইউসিএফ উপবরাদ্দ'), align: 'left' },
+      },
       { label: label('dealer', 'ডিলারের নাম, বিক্রয় কেন্দ্র ও ইউনিয়ন'), leaf: { key: 'dealer', label: label('dealer', 'ডিলার, কেন্দ্র ও ইউনিয়ন'), align: 'left' } },
+      ...(isOmsGen
+        ? [{ label: label('saleDates', 'বিক্রয়ের\nতারিখ'), leaf: { key: 'saleDates', label: label('saleDates', 'বিক্রয়ের তারিখ'), align: 'center' as const } }]
+        : []),
       { label: label('cardsQty', '▣ ও ◈\n(MT)'), leaf: { key: 'cardsQty', label: label('cardsQty', '▣ ও ◈\n(MT)'), align: 'center' } },
       { label: label('openingStock', 'প্রারম্ভিক মজুদ\n(MT ও ⊖ ▣)'), leaf: { key: 'openingStock', label: label('openingStock', 'প্রারম্ভিক মজুদ\n(MT)'), align: 'right' } },
       { label: label('challan', 'মূল/কর চালান\n(◷ ও ৳)'), leaf: { key: 'challan', label: label('challan', 'মূল/কর চালান\n(◷ ও ৳)'), align: 'left' } },
@@ -1956,7 +1964,8 @@ export function buildRegisterData(
 
       const minText = buildMinistryCellText(minMemoResolved);
       const dcText = isTCB ? buildDcCellText(dcMemoResolved || s.sourceMemo) : '—';
-      const unoText = buildUnoCellText(minMemoResolved, dcMemoResolved, unoMemoLabel, s.unoDate);
+      const unoBaseText = buildUnoCellText(minMemoResolved, dcMemoResolved, unoMemoLabel, s.unoDate);
+      const unoText = s.issuingOffice ? `${toBnDigits(s.issuingOffice)}\n${unoBaseText}` : unoBaseText;
 
       const doRec = matchedDos[0];
       const hasDo = matchedDos.some((d) => Boolean(d.doNo && String(d.doNo).trim()));
@@ -2116,6 +2125,7 @@ export function buildRegisterData(
           ...(isTCB ? { dc: dcText } : {}),
           uno: unoText,
           dealer: dealerCellText,
+          ...(isOmsGen ? { saleDates: s.saleDates ? toBnDigits(s.saleDates) : '—' } : {}),
           cardsQty: cardsQtyCellText,
           openingStock: openingCellText,
           challan: mergedChallanText,

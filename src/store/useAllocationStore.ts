@@ -80,6 +80,7 @@ import {
   deduplicateChallanRecords,
   hasPopulatedAccountsData,
   inspectSpreadsheetSchemaStatus,
+  isMissingSheetTabsError,
   mergeAllocationDatabasesPreserveLocal,
   mergeAllocationDatabasesThreeWay,
   parsePastedChallanTableText,
@@ -2578,6 +2579,8 @@ export function useAllocationStore() {
       sourceMemo: string;
       unoMemo: string;
       unoDate: string;
+      issuingOffice?: string;
+      saleDates?: string;
       comment?: string;
       scannedLetterId?: string;
       rows: Array<{
@@ -2590,10 +2593,11 @@ export function useAllocationStore() {
         allocationQty: number;
         totalAmount: number;
         taxAmount: number;
+        saleDates?: string;
         comment?: string;
       }>;
     }): ActionResult => {
-      const { category, sourceMemo, unoMemo, unoDate, comment, scannedLetterId, rows } = payload;
+      const { category, sourceMemo, unoMemo, unoDate, issuingOffice, saleDates, comment, scannedLetterId, rows } = payload;
       if (!sourceMemo || !unoDate) {
         return { ok: false, error: 'উৎস স্মারক ও তারিখ দিন।' };
       }
@@ -2621,12 +2625,16 @@ export function useAllocationStore() {
       const now = new Date().toISOString();
       const created: DealerSuballocation[] = validRows.map((r) => {
         const effComment = (r.comment ?? comment)?.trim();
+        const effOffice = (issuingOffice || '').trim();
+        const effSaleDates = (r.saleDates ?? saleDates ?? '').trim();
         return {
           id: uid('ds'),
           category,
           sourceMemo,
           unoMemo: unoMemo.trim() || sourceMemo,
           unoDate,
+          ...(effOffice ? { issuingOffice: effOffice } : {}),
+          ...(effSaleDates ? { saleDates: effSaleDates } : {}),
           dealerName: r.dealerName,
           unionName: r.unionName,
           salesCenter: r.salesCenter,
@@ -2653,13 +2661,116 @@ export function useAllocationStore() {
     [getDCUsage, getMinistryUsage, isKernelSelection]
   );
 
+  const saveOmsDirectAllocation = useCallback(
+    (payload: {
+      memoNo: string;
+      memoDate: string;
+      issuingOffice: string;
+      ministryMemo?: string;
+      comment?: string;
+      scannedLetterId?: string;
+      rows: Array<{
+        dealerName: string;
+        unionName: string;
+        salesCenter: string;
+        allocationQty: number;
+        saleDates?: string;
+        cardCount?: number;
+        totalAmount?: number;
+        taxAmount?: number;
+        comment?: string;
+      }>;
+    }): ActionResult => {
+      const memoNo = payload.memoNo.trim();
+      const memoDate = payload.memoDate.trim();
+      const issuingOffice = payload.issuingOffice.trim();
+      if (!memoNo || !memoDate) {
+        return { ok: false, error: 'স্মারক নং ও তারিখ অবশ্যই দিতে হবে।' };
+      }
+      if (!issuingOffice) {
+        return { ok: false, error: 'প্রেরক দপ্তর নির্বাচন বা লিখুন (যেমন: আঞ্চলিক/জেলা খাদ্য নিয়ন্ত্রক)।' };
+      }
+      const validRows = (payload.rows || []).filter(
+        (r) => String(r.dealerName || '').trim() && Number(r.allocationQty) > 0
+      );
+      if (validRows.length === 0) {
+        return { ok: false, error: 'অন্তত একজন ডিলার ও ০-এর বেশি বরাদ্দের পরিমাণ দিন।' };
+      }
+      const totalQty = round3(validRows.reduce((s, r) => s + Number(r.allocationQty), 0));
+      const now = new Date().toISOString();
+      const minMemo = (payload.ministryMemo || '').trim() || memoNo;
+      const rateRec = db.rates.find((r) => r.category === 'ওএমএস সাধারণ');
+      const unitPrice = Number(rateRec?.unitPrice) || 0;
+      const taxRate = Number(rateRec?.taxRate) || 0;
+
+      const dcRow: DCAllocation = {
+        id: uid('dc'),
+        category: 'ওএমএস সাধারণ',
+        ministryMemo: minMemo,
+        dcMemo: memoNo,
+        dcMemoDate: memoDate,
+        allocationQty: totalQty,
+        issuingOffice,
+        comment: payload.comment?.trim() || undefined,
+        ...(payload.scannedLetterId ? { scannedLetterId: payload.scannedLetterId } : {}),
+        createdAt: now,
+      };
+
+      const dealerRows: DealerSuballocation[] = validRows.map((r) => {
+        const qty = round3(Number(r.allocationQty));
+        const effAmt =
+          typeof r.totalAmount === 'number' && r.totalAmount > 0
+            ? round2(r.totalAmount)
+            : round2(qty * unitPrice);
+        const effTax =
+          typeof r.taxAmount === 'number' && r.taxAmount > 0
+            ? round2(r.taxAmount)
+            : round2(qty * taxRate);
+        const saleDates = (r.saleDates || '').trim();
+        const rowComment = (r.comment ?? payload.comment ?? '').trim();
+        return {
+          id: uid('ds'),
+          category: 'ওএমএস সাধারণ',
+          sourceMemo: memoNo,
+          unoMemo: memoNo,
+          unoDate: memoDate,
+          issuingOffice,
+          ...(saleDates ? { saleDates } : {}),
+          dealerName: r.dealerName.trim(),
+          unionName: (r.unionName || '').trim(),
+          salesCenter: (r.salesCenter || '').trim(),
+          cardCount: Math.round(Number(r.cardCount) || 0),
+          unusedCards: 0,
+          allocationQty: qty,
+          totalAmount: effAmt,
+          taxAmount: effTax,
+          ...(rowComment ? { comment: rowComment } : {}),
+          ...(payload.scannedLetterId ? { scannedLetterId: payload.scannedLetterId } : {}),
+          createdAt: now,
+        };
+      });
+
+      setDb((prev) => ({
+        ...prev,
+        dcAllocations: [dcRow, ...prev.dcAllocations],
+        dealerSuballocations: [...dealerRows, ...prev.dealerSuballocations],
+      }));
+
+      return {
+        ok: true,
+        message: `${issuingOffice} থেকে ${toBnDigits(dealerRows.length)} জন ওএমএস (সাধারণ) ডিলারের মোট ${formatBnQty(totalQty)} মে.টন বরাদ্দ সংরক্ষিত হয়েছে!`,
+      };
+    },
+    [db.rates]
+  );
+
   const updateDealerSuballocation = useCallback(
     (
       id: string,
       patch: Partial<
         Pick<
           DealerSuballocation,
-          'unoMemo' | 'unoDate' | 'dealerName' | 'unionName' | 'allocationQty' | 'comment' | 'scannedLetterId'
+          'unoMemo' | 'unoDate' | 'dealerName' | 'unionName' | 'allocationQty' | 'issuingOffice' | 'saleDates' | 'comment' | 'scannedLetterId'
         >
       >
     ): ActionResult => {
@@ -6428,6 +6539,7 @@ export function useAllocationStore() {
       db: AllocationDatabase;
       mainTitle: string;
       tabsCount: number;
+      autoCreatedTabsCount: number;
       resolvedSheetId: string;
       challanTitle: string;
       challanSyncedCount: number;
@@ -6435,6 +6547,7 @@ export function useAllocationStore() {
       let nextDb = curDb;
       let mainTitle = fallbackTitle;
       let tabsCount = 0;
+      let autoCreatedTabsCount = 0;
       let resolvedSheetId = targetId;
 
       if (targetId || mainGasUrl) {
@@ -6445,39 +6558,61 @@ export function useAllocationStore() {
           matchedTabNames: string[];
           spreadsheetId?: string;
         };
+        const buildMissingTabsGuidance = (err: unknown) =>
+          isMissingSheetTabsError(err)
+            ? new Error(
+                `"${err.sheetTitle}" একটি নতুন/খালি শিট (পাওয়া ট্যাব: ${err.tabsFound.slice(0, 6).join(', ')})। Google-এর নিরাপত্তার কারণে শুধু শিটের লিংক দিয়ে সরাসরি ট্যাব তৈরি বা ডেটা সেভ করা যায় না। Google Sign-In ছাড়াই সব ট্যাব অটো তৈরি করতে সেটিংস → Google Sheet-এ গিয়ে «Apps Script কোড দেখুন ও কপি করুন» → «নতুন আলাদা প্রজেক্ট» কোডটি নতুন শিটের Extensions → Apps Script-এ Deploy (Anyone) করুন এবং পাওয়া /exec লিংকটি ৪ নং বক্সে দিয়ে সিঙ্ক চাপুন।`
+              )
+            : err;
         if (token && targetId) {
           try {
             res = await fetchAllocationFromOAuthSheet(token, targetId, curDb);
           } catch (oauthErr) {
-            if (oauthErr instanceof GoogleAuthExpiredError) {
-              clearGoogleAccessToken();
-              setGoogleAccessToken(null);
-              tokenRef.current = null;
-            }
-            try {
-              if (mainGasUrl) {
-                res = await fetchAllocationFromAppsScript(mainGasUrl, targetId, curDb);
-              } else {
-                res = await fetchAllocationFromPublicSheet(targetId, curDb);
+            if (isMissingSheetTabsError(oauthErr)) {
+              const boot = await bootstrapSpreadsheetSchema(token, targetId, curDb);
+              autoCreatedTabsCount = boot.tabsCreated.length;
+              res = await fetchAllocationFromOAuthSheet(token, targetId, curDb);
+            } else {
+              if (oauthErr instanceof GoogleAuthExpiredError) {
+                clearGoogleAccessToken();
+                setGoogleAccessToken(null);
+                tokenRef.current = null;
               }
-            } catch (secondErr) {
-              if (
-                !isStandaloneInstance() &&
-                activeOfficeIdRef.current === DEFAULT_OFFICE_ID &&
-                DEFAULT_ALLOCATION_APPS_SCRIPT_URL &&
-                mainGasUrl !== DEFAULT_ALLOCATION_APPS_SCRIPT_URL
-              ) {
-                try {
-                  res = await fetchAllocationFromAppsScript(
-                    DEFAULT_ALLOCATION_APPS_SCRIPT_URL,
-                    targetId,
-                    curDb
-                  );
-                } catch {
-                  throw secondErr || oauthErr;
+              try {
+                if (mainGasUrl) {
+                  try {
+                    res = await fetchAllocationFromAppsScript(mainGasUrl, targetId, curDb);
+                  } catch (gasErr) {
+                    if (isMissingSheetTabsError(gasErr)) {
+                      await writeAllocationDatabaseToAppsScript(mainGasUrl, targetId, curDb);
+                      res = await fetchAllocationFromAppsScript(mainGasUrl, targetId, curDb);
+                      autoCreatedTabsCount = Math.max(autoCreatedTabsCount, res.matchedTabNames.length);
+                    } else {
+                      throw gasErr;
+                    }
+                  }
+                } else {
+                  res = await fetchAllocationFromPublicSheet(targetId, curDb);
                 }
-              } else {
-                throw secondErr || oauthErr;
+              } catch (secondErr) {
+                if (
+                  !isStandaloneInstance() &&
+                  activeOfficeIdRef.current === DEFAULT_OFFICE_ID &&
+                  DEFAULT_ALLOCATION_APPS_SCRIPT_URL &&
+                  mainGasUrl !== DEFAULT_ALLOCATION_APPS_SCRIPT_URL
+                ) {
+                  try {
+                    res = await fetchAllocationFromAppsScript(
+                      DEFAULT_ALLOCATION_APPS_SCRIPT_URL,
+                      targetId,
+                      curDb
+                    );
+                  } catch {
+                    throw buildMissingTabsGuidance(secondErr || oauthErr);
+                  }
+                } else {
+                  throw buildMissingTabsGuidance(secondErr || oauthErr);
+                }
               }
             }
           }
@@ -6487,9 +6622,19 @@ export function useAllocationStore() {
           } catch (pubErr) {
             if (mainGasUrl) {
               try {
-                res = await fetchAllocationFromAppsScript(mainGasUrl, targetId, curDb);
-              } catch {
-                throw pubErr;
+                try {
+                  res = await fetchAllocationFromAppsScript(mainGasUrl, targetId, curDb);
+                } catch (gasErr) {
+                  if (isMissingSheetTabsError(gasErr)) {
+                    await writeAllocationDatabaseToAppsScript(mainGasUrl, targetId, curDb);
+                    res = await fetchAllocationFromAppsScript(mainGasUrl, targetId, curDb);
+                    autoCreatedTabsCount = Math.max(autoCreatedTabsCount, res.matchedTabNames.length);
+                  } else {
+                    throw gasErr;
+                  }
+                }
+              } catch (finalErr) {
+                throw buildMissingTabsGuidance(isMissingSheetTabsError(pubErr) ? finalErr : pubErr);
               }
             } else if (
               !isStandaloneInstance() &&
@@ -6503,14 +6648,24 @@ export function useAllocationStore() {
                   curDb
                 );
               } catch {
-                throw pubErr;
+                throw buildMissingTabsGuidance(pubErr);
               }
             } else {
-              throw pubErr;
+              throw buildMissingTabsGuidance(pubErr);
             }
           }
         } else {
-          res = await fetchAllocationFromAppsScript(mainGasUrl, '', curDb);
+          try {
+            res = await fetchAllocationFromAppsScript(mainGasUrl, '', curDb);
+          } catch (gasErr) {
+            if (isMissingSheetTabsError(gasErr)) {
+              await writeAllocationDatabaseToAppsScript(mainGasUrl, '', curDb);
+              res = await fetchAllocationFromAppsScript(mainGasUrl, '', curDb);
+              autoCreatedTabsCount = Math.max(autoCreatedTabsCount, res.matchedTabNames.length);
+            } else {
+              throw gasErr;
+            }
+          }
         }
         nextDb = res.db;
         mainTitle = res.title;
@@ -6553,6 +6708,7 @@ export function useAllocationStore() {
         db: nextDb,
         mainTitle,
         tabsCount,
+        autoCreatedTabsCount,
         resolvedSheetId,
         challanTitle,
         challanSyncedCount,
@@ -6601,7 +6757,7 @@ export function useAllocationStore() {
           return { ok: false, error: 'অফিস পরিবর্তন হওয়ায় সিঙ্ক বাতিল হয়েছে।' };
         }
         let nextDb = remote.db;
-        const { mainTitle, tabsCount, resolvedSheetId, challanSyncedCount } = remote;
+        const { mainTitle, tabsCount, autoCreatedTabsCount, resolvedSheetId, challanSyncedCount } = remote;
         const challanTitle = remote.challanTitle || cfg.challanSpreadsheetName || '';
 
         // Preserve genuinely unsynced local edits while NEVER erasing direct entries/edits made in Google Sheets
@@ -6689,8 +6845,12 @@ export function useAllocationStore() {
         )}, এলএসডি বিতরণ ${toBnDigits((nextDb.lsdDeliveries || []).length)}`;
 
         const hasMainSource = Boolean(resolvedSheetId || mainGasUrl);
+        const autoCreatedNote =
+          autoCreatedTabsCount > 0
+            ? ` · স্বয়ংক্রিয়ভাবে নতুন ${toBnDigits(autoCreatedTabsCount)}টি ট্যাব তৈরি হয়েছে`
+            : '';
         const syncMsg = hasMainSource
-          ? `${mainTitle} (${toBnDigits(tabsCount)}টি ট্যাব · ${summaryDetails}${
+          ? `${mainTitle} (${toBnDigits(tabsCount)}টি ট্যাব${autoCreatedNote} · ${summaryDetails}${
               challanTitle ? ` · চালান উৎস: ${challanTitle}` : ''
             })`
           : `${challanTitle || 'চালান শিট'} থেকে ${toBnDigits(challanSyncedCount)}টি চালান সিঙ্ক হয়েছে`;
@@ -6723,7 +6883,9 @@ export function useAllocationStore() {
         return {
           ok: true,
           message: hasMainSource
-            ? `"${mainTitle}" থেকে সফলভাবে সিঙ্ক হয়েছে (${summaryDetails})।`
+            ? autoCreatedTabsCount > 0
+              ? `"${mainTitle}" শিটে স্বয়ংক্রিয়ভাবে ${toBnDigits(autoCreatedTabsCount)}টি প্রয়োজনীয় ট্যাব ও কলাম হেডার তৈরি করে সিঙ্ক সম্পন্ন হয়েছে! (${summaryDetails})`
+              : `"${mainTitle}" থেকে সফলভাবে সিঙ্ক হয়েছে (${summaryDetails})।`
             : `${challanTitle || 'চালান শিট'} থেকে ${toBnDigits(challanSyncedCount)}টি চালান সিঙ্ক হয়েছে!`,
         };
       } catch (err) {
@@ -9192,6 +9354,7 @@ export function useAllocationStore() {
     deleteProject,
     transferProject,
     saveDealerSuballocationBatch,
+    saveOmsDirectAllocation,
     updateDealerSuballocation,
     deleteDealerSuballocation,
     saveUNOSuballocationBatch,
