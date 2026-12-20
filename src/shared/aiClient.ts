@@ -310,14 +310,21 @@ async function postAiToOriginViaNativeBridge<T>(
   jsonBody: string,
   nativeHeaders: Record<string, string>
 ): Promise<T> {
-  const targetUrl = `${base}${endpoint}`;
+  const cleanBase = (base || '').trim().replace(/\/+$/, '');
+  const cleanEndpoint = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
+  const targetUrl = `${cleanBase}${cleanEndpoint}`;
+  if (!/^https?:\/\//i.test(targetUrl)) {
+    throw new Error(
+      'AI সার্ভারের ঠিকানা (HTTPS URL) সেট করা নেই। অনুগ্রহ করে ইন্টারনেট সংযোগ ও সার্ভার সেটিংস যাচাই করুন।'
+    );
+  }
   let lastText = '';
   let lastStatus = 0;
   let lastError: string | undefined;
 
   for (let attempt = 0; attempt < 3; attempt++) {
-    if (base) {
-      await ensureAndroidNativeOriginWarmed(base, attempt > 0);
+    if (cleanBase) {
+      await ensureAndroidNativeOriginWarmed(cleanBase, attempt > 0);
     }
     const nativeRes = await callAndroidNativeHttp('POST', targetUrl, jsonBody, nativeHeaders);
     lastText = nativeRes.text || '';
@@ -331,7 +338,7 @@ async function postAiToOriginViaNativeBridge<T>(
         continue;
       }
       const parsedResult = parseAiJsonResponse<T>(lastText, lastStatus, lastError);
-      if (base) warmedAndroidAiOrigin = base;
+      if (cleanBase) warmedAndroidAiOrigin = cleanBase;
       return parsedResult;
     }
 
@@ -356,25 +363,37 @@ async function postAiToOriginViaNativeBridge<T>(
     );
   }
   const parsedResult = parseAiJsonResponse<T>(lastText, lastStatus, lastError);
-  if (base) warmedAndroidAiOrigin = base;
+  if (cleanBase) warmedAndroidAiOrigin = cleanBase;
   return parsedResult;
 }
 
+function resolveAiOrigin(): string {
+  const configured = (getApiBaseOrigin() || '').trim().replace(/\/+$/, '');
+  if (configured && /^https?:\/\//i.test(configured)) {
+    return configured;
+  }
+  if (isAndroidWebViewOrigin()) {
+    return LIVE_PWA_APP_URL;
+  }
+  return configured;
+}
+
 async function postAiJson<T>(endpoint: string, payload: unknown, timeoutMs = 95000): Promise<T> {
-  const base = getApiBaseOrigin();
-  const targetUrl = `${base}${endpoint}`;
+  const base = resolveAiOrigin();
+  const cleanEndpoint = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
+  const targetUrl = `${base}${cleanEndpoint}`;
   const jsonBody = JSON.stringify(payload);
   const nativeHeaders = { 'Content-Type': 'application/json' };
 
   if (isAndroidWebViewOrigin() && hasAndroidNativeHttpBridge()) {
     try {
-      return await postAiToOriginViaNativeBridge<T>(base, endpoint, jsonBody, nativeHeaders);
+      return await postAiToOriginViaNativeBridge<T>(base, cleanEndpoint, jsonBody, nativeHeaders);
     } catch (primaryErr) {
-      if (base && LIVE_PWA_APP_URL && base !== LIVE_PWA_APP_URL) {
+      if (LIVE_PWA_APP_URL && base !== LIVE_PWA_APP_URL) {
         try {
           return await postAiToOriginViaNativeBridge<T>(
             LIVE_PWA_APP_URL,
-            endpoint,
+            cleanEndpoint,
             jsonBody,
             nativeHeaders
           );
@@ -409,7 +428,12 @@ async function postAiJson<T>(endpoint: string, payload: unknown, timeoutMs = 950
       }
       if (isAndroidWebViewOrigin() && (!res.ok || trimmed.startsWith('<'))) {
         if (hasAndroidNativeHttpBridge()) {
-          return await postAiToOriginViaNativeBridge<T>(base, endpoint, jsonBody, nativeHeaders);
+          return await postAiToOriginViaNativeBridge<T>(
+            base || LIVE_PWA_APP_URL,
+            cleanEndpoint,
+            jsonBody,
+            nativeHeaders
+          );
         }
       }
       return parseAiJsonResponse<T>(rawText, res.status);
@@ -431,7 +455,12 @@ async function postAiJson<T>(endpoint: string, payload: unknown, timeoutMs = 950
     hasAndroidNativeHttpBridge() &&
     !(fetchErr instanceof Error && fetchErr.message.startsWith('APK থেকে'))
   ) {
-    return await postAiToOriginViaNativeBridge<T>(base, endpoint, jsonBody, nativeHeaders);
+    return await postAiToOriginViaNativeBridge<T>(
+      base || LIVE_PWA_APP_URL,
+      cleanEndpoint,
+      jsonBody,
+      nativeHeaders
+    );
   }
 
   if (fetchErr instanceof Error) throw fetchErr;

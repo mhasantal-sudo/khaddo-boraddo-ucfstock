@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">বরিশাল সদর — খাদ্য বরাদ্দ</string>
+    <string name="app_name">বরশাল সদর, বরিশাল — খাদ্য বরাদ্দ</string>
     <string name="offline_title">অ্যাপ লোড করা যায়নি</string>
     <string name="offline_message">পুনরায় লোড করতে নিচের বাটনে চাপ দিন।</string>
     <string name="retry_button">আবার চেষ্টা করুন</string>

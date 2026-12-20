@@ -65,7 +65,8 @@ export function getApiBaseOrigin(): string {
   const standaloneServer = getInstanceApiServerUrl();
   if (
     window.location.hostname === 'appassets.androidplatform.net' ||
-    window.location.protocol === 'file:'
+    window.location.protocol === 'file:' ||
+    isAndroidWebViewOrigin()
   ) {
     try {
       const raw = window.localStorage.getItem('khaddo_ai_server_url') || '';
