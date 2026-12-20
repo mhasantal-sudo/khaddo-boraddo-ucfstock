@@ -1,0 +1,1115 @@
+package com.foodalloc.ucfstock
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.print.PrintAttributes
+import android.print.PrintManager
+import android.provider.MediaStore
+import android.util.Base64
+import android.view.View
+import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
+import android.webkit.PermissionRequest
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+import androidx.webkit.WebViewAssetLoader
+import com.google.android.material.button.MaterialButton
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.ArrayList
+import java.util.concurrent.ConcurrentHashMap
+
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var webView: WebView
+    private lateinit var swipeRefresh: SwipeRefreshLayout
+    private lateinit var progressBar: ProgressBar
+    private lateinit var offlineView: LinearLayout
+    private lateinit var retryButton: MaterialButton
+    private lateinit var assetLoader: WebViewAssetLoader
+
+    private val initialUrl = "https://appassets.androidplatform.net/index.html"
+    private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
+    private var pendingCameraUri: Uri? = null
+    private var pendingCaptureMode = false
+    private var pendingCaptureAllowMultiple = false
+    private var pendingCaptureMimeTypes: List<String> = emptyList()
+    private var pendingWebPermissionRequest: PermissionRequest? = null
+    private var pendingAuthCallbackJson: String? = null
+    private var isPageLoaded = false
+
+    companion object {
+        private const val KEY_PENDING_CAMERA_URI = "pending_camera_uri"
+        private val nativeCookieJar = ConcurrentHashMap<String, ConcurrentHashMap<String, String>>()
+        private val offlineStoreLock = Any()
+    }
+
+    private fun hasUriData(uri: Uri?): Boolean {
+        if (uri == null) return false
+        try {
+            val afdHasBytes = contentResolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                afd.length > 0 || afd.parcelFileDescriptor.statSize > 0
+            } ?: false
+            if (afdHasBytes) return true
+        } catch (_: Exception) {
+        }
+        return try {
+            contentResolver.openInputStream(uri)?.use { stream ->
+                stream.read() != -1
+            } ?: false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun createCameraPhotoUri(): Uri? {
+        return try {
+            val captureDir = File(cacheDir, "captures")
+            if (!captureDir.exists()) captureDir.mkdirs()
+            val photoFile = File(captureDir, "cam_" + System.currentTimeMillis() + ".jpg")
+            FileProvider.getUriForFile(
+                this,
+                "com.foodalloc.ucfstock.fileprovider",
+                photoFile
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun deliverSelectedUris(uris: Array<Uri>?) {
+        val callback = fileUploadCallback
+        fileUploadCallback = null
+        callback?.onReceiveValue(uris)
+    }
+
+    private fun launchCameraCapture() {
+        val uri = createCameraPhotoUri()
+        if (uri == null) {
+            Toast.makeText(this, "ক্যামেরা ফাইল তৈরি করা যায়নি।", Toast.LENGTH_SHORT).show()
+            deliverSelectedUris(null)
+            return
+        }
+        pendingCameraUri = uri
+        try {
+            takePictureLauncher.launch(uri)
+        } catch (_: Exception) {
+            pendingCameraUri = null
+            Toast.makeText(this, "ডিভাইসে ক্যামেরা অ্যাপ পাওয়া যায়নি।", Toast.LENGTH_SHORT).show()
+            deliverSelectedUris(null)
+        }
+    }
+
+    private fun launchFileOrCombinedChooser(
+        allowMultiple: Boolean,
+        acceptedTypes: List<String>,
+        includeCameraShortcut: Boolean
+    ) {
+        val normalizedMimes = acceptedTypes
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+            .flatMap { token ->
+                when {
+                    token == ".pdf" -> listOf("application/pdf")
+                    token == ".jpg" || token == ".jpeg" -> listOf("image/jpeg")
+                    token == ".png" -> listOf("image/png")
+                    token == ".webp" -> listOf("image/webp")
+                    token == ".json" -> listOf("application/json", "text/plain")
+                    token.contains("/") -> listOf(token)
+                    else -> emptyList()
+                }
+            }
+            .distinct()
+
+        val wantsImageOrAny = normalizedMimes.isEmpty() ||
+            normalizedMimes.any { it.startsWith("image/") || it == "*/*" }
+
+        val contentIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = if (normalizedMimes.size == 1) normalizedMimes[0] else "*/*"
+            if (normalizedMimes.size > 1) {
+                putExtra(Intent.EXTRA_MIME_TYPES, normalizedMimes.toTypedArray())
+            }
+            if (allowMultiple) {
+                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            }
+        }
+
+        val extraIntents = ArrayList<Intent>()
+        if (includeCameraShortcut && wantsImageOrAny) {
+            val hasCameraPerm = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.CAMERA
+            ) == PackageManager.PERMISSION_GRANTED
+            if (hasCameraPerm) {
+                val camUri = createCameraPhotoUri()
+                if (camUri != null) {
+                    pendingCameraUri = camUri
+                    val camIntent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                        putExtra(MediaStore.EXTRA_OUTPUT, camUri)
+                        addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    extraIntents.add(camIntent)
+                }
+            }
+        }
+
+        val chooser = Intent.createChooser(contentIntent, "ছবি, PDF বা ফাইল বাছাই করুন").apply {
+            if (extraIntents.isNotEmpty()) {
+                putExtra(Intent.EXTRA_INITIAL_INTENTS, extraIntents.toTypedArray())
+            }
+        }
+        try {
+            fileChooserLauncher.launch(chooser)
+        } catch (_: Exception) {
+            pendingCameraUri = null
+            deliverSelectedUris(null)
+        }
+    }
+
+    private val takePictureLauncher =
+        registerForActivityResult(ActivityResultContracts.TakePicture()) { success ->
+            val camUri = pendingCameraUri
+            pendingCameraUri = null
+            if (success && camUri != null && hasUriData(camUri)) {
+                deliverSelectedUris(arrayOf(camUri))
+            } else {
+                deliverSelectedUris(null)
+            }
+        }
+
+    private val cameraPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (pendingCaptureMode) {
+                pendingCaptureMode = false
+                if (granted) {
+                    launchCameraCapture()
+                } else {
+                    Toast.makeText(
+                        this,
+                        "ক্যামেরা ব্যবহারের অনুমতি না থাকায় ফাইল থেকে ছবি বাছাই করুন।",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    launchFileOrCombinedChooser(pendingCaptureAllowMultiple, pendingCaptureMimeTypes, false)
+                }
+            }
+        }
+
+    private val webPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+            val req = pendingWebPermissionRequest
+            pendingWebPermissionRequest = null
+            if (req != null) {
+                try {
+                    req.grant(req.resources)
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+    private val fileChooserLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val camUri = pendingCameraUri
+            pendingCameraUri = null
+            if (result.resultCode != Activity.RESULT_OK) {
+                deliverSelectedUris(null)
+                return@registerForActivityResult
+            }
+            val uris = ArrayList<Uri>()
+            val clipData = result.data?.clipData
+            if (clipData != null && clipData.itemCount > 0) {
+                for (i in 0 until clipData.itemCount) {
+                    clipData.getItemAt(i)?.uri?.let { uris.add(it) }
+                }
+            } else {
+                result.data?.data?.let { uris.add(it) }
+            }
+            if (uris.isEmpty() && camUri != null && hasUriData(camUri)) {
+                uris.add(camUri)
+            }
+            deliverSelectedUris(if (uris.isNotEmpty()) uris.toTypedArray() else null)
+        }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+
+        val rootContainer = findViewById<FrameLayout>(R.id.rootContainer)
+        val insetsController = WindowInsetsControllerCompat(window, window.decorView)
+        insetsController.isAppearanceLightStatusBars = true
+        insetsController.isAppearanceLightNavigationBars = true
+
+        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, windowInsets ->
+            val bars = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars())
+            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            WindowInsetsCompat.CONSUMED
+        }
+
+        assetLoader = WebViewAssetLoader.Builder()
+            .addPathHandler("/", WebViewAssetLoader.AssetsPathHandler(this))
+            .build()
+
+        webView = findViewById(R.id.webView)
+        swipeRefresh = findViewById(R.id.swipeRefresh)
+        progressBar = findViewById(R.id.progressBar)
+        offlineView = findViewById(R.id.offlineView)
+        retryButton = findViewById(R.id.retryButton)
+
+        swipeRefresh.isEnabled = false
+        retryButton.setOnClickListener {
+            offlineView.visibility = View.GONE
+            webView.loadUrl(initialUrl)
+        }
+
+        if (savedInstanceState != null) {
+            pendingCameraUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                savedInstanceState.getParcelable(KEY_PENDING_CAMERA_URI, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                savedInstanceState.getParcelable(KEY_PENDING_CAMERA_URI)
+            }
+        }
+
+        configureWebView()
+        val restored = if (savedInstanceState != null) {
+            webView.restoreState(savedInstanceState) != null
+        } else {
+            false
+        }
+        if (!restored) {
+            webView.loadUrl(initialUrl)
+        } else {
+            isPageLoaded = true
+        }
+        handleAuthCallbackIntent(intent)
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (webView.canGoBack()) {
+                    webView.goBack()
+                } else {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                }
+            }
+        })
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (::webView.isInitialized) {
+            webView.saveState(outState)
+        }
+        pendingCameraUri?.let {
+            outState.putParcelable(KEY_PENDING_CAMERA_URI, it)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleAuthCallbackIntent(intent)
+    }
+
+    private fun handleAuthCallbackIntent(intent: Intent?) {
+        val data = intent?.data ?: return
+        if (data.scheme == "khaddostock" && data.host == "auth-callback") {
+            val state = data.getQueryParameter("state") ?: ""
+            val accessToken = data.getQueryParameter("access_token") ?: ""
+            val email = data.getQueryParameter("email") ?: ""
+            val displayName = data.getQueryParameter("display_name") ?: ""
+            val uid = data.getQueryParameter("uid") ?: ""
+            val photoUrl = data.getQueryParameter("photo_url") ?: ""
+
+            val payload = JSONObject().apply {
+                put("state", state)
+                if (accessToken.isNotBlank()) put("accessToken", accessToken)
+                if (email.isNotBlank()) put("email", email)
+                if (displayName.isNotBlank()) put("displayName", displayName)
+                if (uid.isNotBlank()) put("uid", uid)
+                if (photoUrl.isNotBlank()) put("photoUrl", photoUrl)
+            }
+            val payloadStr = payload.toString()
+            pendingAuthCallbackJson = payloadStr
+
+            if (isPageLoaded) {
+                webView.post {
+                    val js = "window.__onAndroidAuthCallback && window.__onAndroidAuthCallback(" +
+                        payloadStr + ");"
+                    webView.evaluateJavascript(js, null)
+                    pendingAuthCallbackJson = null
+                }
+            }
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun configureWebView() {
+        webView.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            databaseEnabled = true
+            allowFileAccess = false
+            allowContentAccess = true
+            useWideViewPort = true
+            loadWithOverviewMode = true
+            mediaPlaybackRequiresUserGesture = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            cacheMode = WebSettings.LOAD_DEFAULT
+        }
+        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+
+        try {
+            val cm = CookieManager.getInstance()
+            cm.setAcceptCookie(true)
+            cm.setAcceptThirdPartyCookies(webView, true)
+        } catch (_: Exception) {
+        }
+
+        webView.addJavascriptInterface(AndroidBlobBridge(), "AndroidBlobBridge")
+        webView.setDownloadListener { url, _, _, _, _ ->
+            if (!url.isNullOrBlank() && (url.startsWith("http://") || url.startsWith("https://"))) {
+                try {
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                    startActivity(intent)
+                } catch (e: Exception) {
+                    Toast.makeText(this@MainActivity, "ডাউনলোড খোলা যায়নি: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+
+        webView.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): Boolean {
+                val urlStr = request?.url?.toString() ?: return false
+                if (
+                    urlStr.contains("accounts.google.com") ||
+                    urlStr.contains("/__/auth/") ||
+                    urlStr.contains("oauth2")
+                ) {
+                    try {
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(urlStr))
+                        startActivity(intent)
+                    } catch (_: Exception) {
+                    }
+                    return true
+                }
+                return false
+            }
+
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): WebResourceResponse? {
+                val url = request?.url ?: return null
+                if (url.host == "appassets.androidplatform.net") {
+                    return assetLoader.shouldInterceptRequest(url)
+                }
+                return super.shouldInterceptRequest(view, request)
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                isPageLoaded = true
+                offlineView.visibility = View.GONE
+                val pendingAuth = pendingAuthCallbackJson
+                if (pendingAuth != null) {
+                    pendingAuthCallbackJson = null
+                    view?.evaluateJavascript(
+                        "window.__onAndroidAuthCallback && window.__onAndroidAuthCallback(" + pendingAuth + ");",
+                        null
+                    )
+                }
+                view?.evaluateJavascript(
+                    """
+                    (function() {
+                        if (window.__androidDownloadHooked) return;
+                        window.__androidDownloadHooked = true;
+                        window.__androidBlobMap = window.__androidBlobMap || {};
+
+                        if (window.AndroidBlobBridge && window.AndroidBlobBridge.printCurrentPage) {
+                            window.print = function() {
+                                window.AndroidBlobBridge.printCurrentPage();
+                            };
+                        }
+
+                        var origCreate = URL.createObjectURL;
+                        URL.createObjectURL = function(blob) {
+                            var url = origCreate.call(URL, blob);
+                            if (blob) {
+                                window.__androidBlobMap[url] = blob;
+                            }
+                            return url;
+                        };
+
+                        var handledAnchors = typeof WeakSet !== 'undefined' ? new WeakSet() : null;
+                        function handleAnchorDownload(a, ev) {
+                            if (!a || !window.AndroidBlobBridge) return false;
+                            if (handledAnchors && handledAnchors.has(a)) return true;
+                            var href = a.getAttribute('href') || '';
+                            var fname = a.getAttribute('download') || '';
+                            if (!fname && href.indexOf('blob:') !== 0 && href.indexOf('data:') !== 0) return false;
+                            if (!fname) fname = 'khaddo-boraddo-file';
+
+                            if (href.indexOf('data:') === 0) {
+                                if (ev && ev.preventDefault) ev.preventDefault();
+                                if (handledAnchors) handledAnchors.add(a);
+                                window.AndroidBlobBridge.saveBase64File(href, fname, '');
+                                return true;
+                            }
+                            if (href.indexOf('blob:') === 0 && window.__androidBlobMap[href]) {
+                                if (ev && ev.preventDefault) ev.preventDefault();
+                                if (handledAnchors) handledAnchors.add(a);
+                                var b = window.__androidBlobMap[href];
+                                var r = new FileReader();
+                                r.onloadend = function() {
+                                    window.AndroidBlobBridge.saveBase64File(r.result, fname, b.type || '');
+                                };
+                                r.readAsDataURL(b);
+                                return true;
+                            }
+                            return false;
+                        }
+
+                        var origAnchorClick = HTMLAnchorElement.prototype.click;
+                        HTMLAnchorElement.prototype.click = function() {
+                            if (handleAnchorDownload(this, null)) return;
+                            return origAnchorClick.apply(this, arguments);
+                        };
+
+                        document.addEventListener('click', function(ev) {
+                            var a = ev.target && ev.target.closest ? ev.target.closest('a[download]') : null;
+                            if (a) {
+                                handleAnchorDownload(a, ev);
+                            }
+                        }, true);
+                    })();
+                    """.trimIndent(),
+                    null
+                )
+            }
+
+            override fun onReceivedError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                error: WebResourceError?
+            ) {
+                super.onReceivedError(view, request, error)
+                if (request?.isForMainFrame == true) {
+                    offlineView.visibility = View.VISIBLE
+                }
+            }
+        }
+
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                if (newProgress in 1..99) {
+                    progressBar.visibility = View.VISIBLE
+                    progressBar.progress = newProgress
+                } else {
+                    progressBar.visibility = View.GONE
+                }
+            }
+
+            override fun onPermissionRequest(request: PermissionRequest?) {
+                if (request == null) return
+                val originHost = request.origin?.host ?: ""
+                val trustedOrigin = originHost == "appassets.androidplatform.net" ||
+                    request.origin?.scheme == "https"
+                if (!trustedOrigin) {
+                    request.deny()
+                    return
+                }
+                val needed = ArrayList<String>()
+                if (
+                    request.resources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE) &&
+                    ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    needed.add(Manifest.permission.CAMERA)
+                }
+                if (
+                    request.resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE) &&
+                    ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    needed.add(Manifest.permission.RECORD_AUDIO)
+                }
+                if (needed.isEmpty()) {
+                    runOnUiThread { request.grant(request.resources) }
+                } else {
+                    pendingWebPermissionRequest = request
+                    webPermissionLauncher.launch(needed.toTypedArray())
+                }
+            }
+
+            override fun onShowFileChooser(
+                webView: WebView?,
+                filePathCallback: ValueCallback<Array<Uri>>?,
+                fileChooserParams: FileChooserParams?
+            ): Boolean {
+                fileUploadCallback?.onReceiveValue(null)
+                fileUploadCallback = filePathCallback
+
+                val allowMultiple = fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE
+                val acceptedTypes = fileChooserParams?.acceptTypes?.toList() ?: emptyList()
+                val captureEnabled = fileChooserParams?.isCaptureEnabled == true
+
+                if (captureEnabled) {
+                    pendingCaptureAllowMultiple = allowMultiple
+                    pendingCaptureMimeTypes = acceptedTypes
+                    if (
+                        ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.CAMERA) ==
+                        PackageManager.PERMISSION_GRANTED
+                    ) {
+                        launchCameraCapture()
+                    } else {
+                        pendingCaptureMode = true
+                        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                    }
+                    return true
+                }
+
+                launchFileOrCombinedChooser(allowMultiple, acceptedTypes, true)
+                return true
+            }
+        }
+    }
+
+    inner class AndroidBlobBridge {
+        @JavascriptInterface
+        fun saveBase64File(base64Data: String, fileName: String, mimeType: String) {
+            Thread {
+                try {
+                    val cleanBase64 = if (base64Data.contains(",")) base64Data.substringAfter(",") else base64Data
+                    val bytes = Base64.decode(cleanBase64, Base64.DEFAULT)
+                    val safeName = if (fileName.isBlank()) "khaddo-boraddo-export.pdf" else fileName
+                    val resolvedMime = when {
+                        mimeType.isNotBlank() -> mimeType
+                        safeName.endsWith(".pdf", ignoreCase = true) -> "application/pdf"
+                        safeName.endsWith(".xlsx", ignoreCase = true) -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                        safeName.endsWith(".json", ignoreCase = true) -> "application/json"
+                        safeName.endsWith(".zip", ignoreCase = true) -> "application/zip"
+                        safeName.endsWith(".txt", ignoreCase = true) -> "text/plain"
+                        else -> "text/csv"
+                    }
+
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val values = ContentValues().apply {
+                            put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+                            put(MediaStore.Downloads.MIME_TYPE, resolvedMime)
+                            put(MediaStore.Downloads.IS_PENDING, 1)
+                        }
+                        val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                        if (uri != null) {
+                            contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                            values.clear()
+                            values.put(MediaStore.Downloads.IS_PENDING, 0)
+                            contentResolver.update(uri, values, null, null)
+                        }
+                    } else {
+                        val targetDir = try {
+                            val pubDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                            if (!pubDir.exists()) pubDir.mkdirs()
+                            pubDir
+                        } catch (_: Exception) {
+                            getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: filesDir
+                        }
+                        val outFile = File(targetDir, safeName)
+                        FileOutputStream(outFile).use { it.write(bytes) }
+                    }
+                    runOnUiThread {
+                        Toast.makeText(this@MainActivity, "ফাইল ডাউনলোড সম্পন্ন: $safeName", Toast.LENGTH_LONG).show()
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread {
+                        Toast.makeText(this@MainActivity, "সেভ ব্যর্থ: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }.start()
+        }
+
+        @JavascriptInterface
+        fun openExternalBrowser(targetUrl: String) {
+            runOnUiThread {
+                try {
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl))
+                    startActivity(intent)
+                } catch (e: Exception) {
+                    Toast.makeText(this@MainActivity, "ব্রাউজার খোলা যায়নি: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun printCurrentPage() {
+            runOnUiThread {
+                try {
+                    val printManager = getSystemService(Context.PRINT_SERVICE) as PrintManager
+                    val adapter = webView.createPrintDocumentAdapter("Khaddo_Boraddo_Report")
+                    printManager.print("খাদ্যশস্য_বরাদ্দ_রিপোর্ট", adapter, PrintAttributes.Builder().build())
+                } catch (e: Exception) {
+                    Toast.makeText(this@MainActivity, "প্রিন্ট শুরু করা যায়নি: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun getBridgeVersion(): Int {
+            return 4
+        }
+
+        private fun resolveOfflineStoreFile(storeKey: String): File? {
+            val clean = storeKey.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(80)
+            if (clean.isBlank()) return null
+            val dir = File(filesDir, "khaddo_offline_store")
+            if (!dir.exists()) dir.mkdirs()
+            return File(dir, "$clean.json")
+        }
+
+        @JavascriptInterface
+        fun writeOfflineStoreFile(storeKey: String, dataJson: String): Boolean {
+            return try {
+                synchronized(offlineStoreLock) {
+                    val target = resolveOfflineStoreFile(storeKey) ?: return false
+                    val tmp = File(target.parentFile, target.name + ".tmp")
+                    FileOutputStream(tmp).use { os ->
+                        os.write(dataJson.toByteArray(Charsets.UTF_8))
+                        os.fd.sync()
+                    }
+                    if (!tmp.renameTo(target)) {
+                        FileOutputStream(target).use { os ->
+                            os.write(dataJson.toByteArray(Charsets.UTF_8))
+                            os.fd.sync()
+                        }
+                        tmp.delete()
+                    }
+                    true
+                }
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        @JavascriptInterface
+        fun readOfflineStoreFile(storeKey: String): String {
+            return try {
+                synchronized(offlineStoreLock) {
+                    val target = resolveOfflineStoreFile(storeKey) ?: return ""
+                    if (!target.exists() || !target.isFile) return ""
+                    target.readText(Charsets.UTF_8)
+                }
+            } catch (_: Exception) {
+                ""
+            }
+        }
+
+        @JavascriptInterface
+        fun deleteOfflineStoreFile(storeKey: String): Boolean {
+            return try {
+                synchronized(offlineStoreLock) {
+                    val target = resolveOfflineStoreFile(storeKey) ?: return false
+                    !target.exists() || target.delete()
+                }
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        @JavascriptInterface
+        fun httpRequest(requestId: String, method: String, urlStr: String, body: String) {
+            httpRequestWithHeaders(requestId, method, urlStr, body, "{}")
+        }
+
+        private fun isAiStudioProxyHost(host: String): Boolean {
+            val h = host.lowercase()
+            return h.endsWith(".run.app") || h.contains("ais-pre-") || h.contains("ais-dev-")
+        }
+
+        private fun storeSetCookieHeaders(
+            requestUrl: String,
+            headerFields: Map<String, List<String>>?,
+            cookieManager: CookieManager?
+        ): Boolean {
+            if (headerFields == null) return false
+            var sawAuthTokenCookie = false
+            val defaultHost = try {
+                URL(requestUrl).host.lowercase()
+            } catch (_: Exception) {
+                ""
+            }
+            var wroteAnyWebCookie = false
+            for ((hdrName, hdrValues) in headerFields) {
+                if (hdrName == null || !hdrName.equals("Set-Cookie", ignoreCase = true) || hdrValues == null) {
+                    continue
+                }
+                for (rawCookie in hdrValues) {
+                    if (rawCookie.isNullOrBlank()) continue
+                    val parts = rawCookie.split(";")
+                    val nameVal = parts.firstOrNull()?.trim() ?: continue
+                    val eqIdx = nameVal.indexOf('=')
+                    if (eqIdx <= 0) continue
+                    val cName = nameVal.substring(0, eqIdx).trim()
+                    val cVal = nameVal.substring(eqIdx + 1).trim()
+                    if (cName.isBlank()) continue
+
+                    var targetDomain = defaultHost
+                    var isExpired = false
+                    val cleanedParts = ArrayList<String>()
+                    cleanedParts.add(nameVal)
+                    for (i in 1 until parts.size) {
+                        val attr = parts[i].trim()
+                        if (attr.isBlank()) continue
+                        if (attr.equals("Partitioned", ignoreCase = true)) {
+                            continue
+                        }
+                        if (attr.startsWith("Domain=", ignoreCase = true)) {
+                            val d = attr.substringAfter("=").trim().trimStart('.').lowercase()
+                            if (d.isNotBlank()) targetDomain = d
+                        } else if (attr.equals("Max-Age=0", ignoreCase = true)) {
+                            isExpired = true
+                        }
+                        cleanedParts.add(attr)
+                    }
+
+                    if (targetDomain.isNotBlank()) {
+                        val domainMap = nativeCookieJar.getOrPut(targetDomain) { ConcurrentHashMap() }
+                        if (isExpired) {
+                            domainMap.remove(cName)
+                        } else {
+                            domainMap[cName] = cVal
+                            if (cName.equals("__SECURE-aistudio_auth_token", ignoreCase = true) && cVal.isNotBlank()) {
+                                sawAuthTokenCookie = true
+                            }
+                        }
+                    }
+
+                    if (cookieManager != null) {
+                        try {
+                            cookieManager.setCookie(requestUrl, cleanedParts.joinToString("; "))
+                            wroteAnyWebCookie = true
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            }
+            if (cookieManager != null && wroteAnyWebCookie) {
+                try {
+                    cookieManager.flush()
+                } catch (_: Exception) {
+                }
+            }
+            return sawAuthTokenCookie
+        }
+
+        private fun buildCookieHeaderForUrl(targetUrl: String, cookieManager: CookieManager?): String {
+            val host = try {
+                URL(targetUrl).host.lowercase()
+            } catch (_: Exception) {
+                ""
+            }
+            val merged = LinkedHashMap<String, String>()
+
+            if (cookieManager != null) {
+                val webCookie = try {
+                    cookieManager.getCookie(targetUrl)
+                } catch (_: Exception) {
+                    null
+                }
+                if (!webCookie.isNullOrBlank()) {
+                    for (pair in webCookie.split(";")) {
+                        val p = pair.trim()
+                        val idx = p.indexOf('=')
+                        if (idx > 0) {
+                            merged[p.substring(0, idx).trim()] = p.substring(idx + 1).trim()
+                        }
+                    }
+                }
+            }
+
+            if (host.isNotBlank()) {
+                for ((domain, map) in nativeCookieJar) {
+                    if (host == domain || host.endsWith("." + domain)) {
+                        for ((k, v) in map) {
+                            merged[k] = v
+                        }
+                    }
+                }
+                if (isAiStudioProxyHost(host) && !merged.containsKey("__SECURE-aistudio_auth_flow_may_set_cookies")) {
+                    merged["__SECURE-aistudio_auth_flow_may_set_cookies"] = "true"
+                }
+            }
+
+            if (merged.isEmpty()) return ""
+            val out = StringBuilder()
+            for ((k, v) in merged) {
+                if (out.isNotEmpty()) out.append("; ")
+                out.append(k).append('=').append(v)
+            }
+            return out.toString()
+        }
+
+        private fun extractCookieCheckReturnUrl(cookieCheckUrl: String): String? {
+            return try {
+                val ret = Uri.parse(cookieCheckUrl).getQueryParameter("return_url")
+                if (!ret.isNullOrBlank() && (ret.startsWith("https://") || ret.startsWith("http://"))) ret else null
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        private fun isInteractiveGoogleSignInUrl(url: String): Boolean {
+            return url.contains("accounts.google.com", ignoreCase = true) ||
+                url.contains("/ServiceLogin", ignoreCase = true) ||
+                url.contains("accounts.youtube.com", ignoreCase = true)
+        }
+
+        @JavascriptInterface
+        fun httpRequestWithHeaders(requestId: String, method: String, urlStr: String, body: String, headersJson: String) {
+            Thread {
+                val resJson = JSONObject()
+                try {
+                    val originalUrl = urlStr
+                    val originalMethod = method.uppercase()
+                    val originalBody = body
+                    var currentUrl = originalUrl
+                    var currentMethod = originalMethod
+                    var currentBody = originalBody
+                    var sawTokenStage = false
+                    var replayedOriginalMethod = false
+                    var code = 0
+                    var responseText = ""
+                    val customHeaders = try {
+                        if (headersJson.isNotBlank()) JSONObject(headersJson) else JSONObject()
+                    } catch (_: Exception) {
+                        JSONObject()
+                    }
+
+                    val cookieManager = try {
+                        CookieManager.getInstance()
+                    } catch (_: Exception) {
+                        null
+                    }
+
+                    for (hop in 0..10) {
+                        val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                            instanceFollowRedirects = false
+                            connectTimeout = 30000
+                            readTimeout = 135000
+                            requestMethod = currentMethod
+                            setRequestProperty("Accept", "application/json, text/plain, */*")
+
+                            var hasCookieHeader = false
+                            val keys = customHeaders.keys()
+                            while (keys.hasNext()) {
+                                val hk = keys.next()
+                                val hv = customHeaders.optString(hk, "")
+                                if (hv.isNotBlank()) {
+                                    if (hk.equals("Cookie", ignoreCase = true)) {
+                                        hasCookieHeader = true
+                                    }
+                                    setRequestProperty(hk, hv)
+                                }
+                            }
+                            if (!hasCookieHeader) {
+                                val mergedCookie = buildCookieHeaderForUrl(currentUrl, cookieManager)
+                                if (mergedCookie.isNotBlank()) {
+                                    setRequestProperty("Cookie", mergedCookie)
+                                }
+                            }
+
+                            if (currentMethod == "POST" || currentMethod == "PUT" || currentMethod == "PATCH") {
+                                doOutput = true
+                                val explicitCt = customHeaders.optString("Content-Type", "")
+                                val contentType = if (explicitCt.isNotBlank()) {
+                                    explicitCt
+                                } else if (
+                                    currentUrl.contains("/api/", ignoreCase = true) ||
+                                    (!currentUrl.contains("script.google.com", ignoreCase = true) &&
+                                        currentBody.trimStart().startsWith("{"))
+                                ) {
+                                    "application/json; charset=utf-8"
+                                } else {
+                                    "text/plain;charset=utf-8"
+                                }
+                                setRequestProperty("Content-Type", contentType)
+                                val bodyBytes = currentBody.toByteArray(Charsets.UTF_8)
+                                setFixedLengthStreamingMode(bodyBytes.size)
+                                outputStream.use { os ->
+                                    os.write(bodyBytes)
+                                    os.flush()
+                                }
+                            }
+                        }
+                        code = conn.responseCode
+                        if (storeSetCookieHeaders(currentUrl, conn.headerFields, cookieManager)) {
+                            sawTokenStage = true
+                        }
+
+                        if (code in 301..308 && code != 304) {
+                            val loc = conn.getHeaderField("Location")
+                            conn.disconnect()
+                            if (loc.isNullOrBlank()) break
+                            var nextUrl = URL(URL(currentUrl), loc).toString()
+
+                            if (isInteractiveGoogleSignInUrl(nextUrl)) {
+                                code = 401
+                                val errObj = JSONObject().apply {
+                                    put("ok", false)
+                                    put(
+                                        "error",
+                                        "APK থেকে AI/সার্ভার অ্যাক্সেসের জন্য মূল অ্যাপে 'Share App' (Anyone with link) চালু করুন অথবা সেটিংস > সোর্স কোড ও APK-তে পাবলিক সার্ভার লিংক দিন।"
+                                    )
+                                }
+                                responseText = errObj.toString()
+                                break
+                            }
+
+                            if (nextUrl.contains("/__cookie_check.html", ignoreCase = true)) {
+                                val host = try {
+                                    URL(currentUrl).host.lowercase()
+                                } catch (_: Exception) {
+                                    ""
+                                }
+                                if (host.isNotBlank()) {
+                                    nativeCookieJar.getOrPut(host) { ConcurrentHashMap() }["__SECURE-aistudio_auth_flow_may_set_cookies"] = "true"
+                                }
+                                val retUrl = extractCookieCheckReturnUrl(nextUrl)
+                                if (!retUrl.isNullOrBlank()) {
+                                    nextUrl = retUrl
+                                    // Follow the return URL with GET to reach applet-auth-bridge and mint __SECURE-aistudio_auth_token
+                                    currentUrl = nextUrl
+                                    if (currentMethod != "GET" && currentMethod != "HEAD") {
+                                        currentMethod = "GET"
+                                        currentBody = ""
+                                    }
+                                    continue
+                                }
+                            } else if (
+                                nextUrl.contains("aistudio.google.com/applet-auth-bridge", ignoreCase = true) ||
+                                nextUrl.contains("__aistudio_auth_token=", ignoreCase = true)
+                            ) {
+                                sawTokenStage = true
+                            }
+
+                            val isSameOriginPathTarget =
+                                !nextUrl.contains("aistudio.google.com", ignoreCase = true) &&
+                                !nextUrl.contains("__aistudio_auth_token=", ignoreCase = true) &&
+                                !nextUrl.contains("__cookie_check.html", ignoreCase = true)
+
+                            val redirectedBackToOriginalUrl =
+                                isSameOriginPathTarget &&
+                                nextUrl.trimEnd('/') == originalUrl.trimEnd('/')
+
+                            val authCompletedBackToOrigin =
+                                (sawTokenStage || redirectedBackToOriginalUrl) &&
+                                !replayedOriginalMethod &&
+                                originalMethod != "GET" &&
+                                originalMethod != "HEAD" &&
+                                isSameOriginPathTarget
+
+                            if (authCompletedBackToOrigin) {
+                                currentUrl = originalUrl
+                                currentMethod = originalMethod
+                                currentBody = originalBody
+                                replayedOriginalMethod = true
+                                continue
+                            }
+
+                            currentUrl = nextUrl
+                            if (code == 301 || code == 302 || code == 303) {
+                                currentMethod = "GET"
+                                currentBody = ""
+                            }
+                            continue
+                        }
+                        val stream = if (code >= 400) conn.errorStream else conn.inputStream
+                        responseText = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+                        conn.disconnect()
+
+                        if (
+                            currentUrl.contains("/__cookie_check.html", ignoreCase = true) &&
+                            responseText.contains("Cookie check", ignoreCase = true)
+                        ) {
+                            val retUrl = extractCookieCheckReturnUrl(currentUrl)
+                            if (!retUrl.isNullOrBlank()) {
+                                val host = try {
+                                    URL(retUrl).host.lowercase()
+                                } catch (_: Exception) {
+                                    ""
+                                }
+                                if (host.isNotBlank()) {
+                                    nativeCookieJar.getOrPut(host) { ConcurrentHashMap() }["__SECURE-aistudio_auth_flow_may_set_cookies"] = "true"
+                                }
+                                currentUrl = retUrl
+                                currentMethod = if (originalMethod != "GET" && originalMethod != "HEAD") "GET" else originalMethod
+                                currentBody = if (currentMethod == originalMethod) originalBody else ""
+                                continue
+                            }
+                        }
+
+                        if (
+                            sawTokenStage &&
+                            !replayedOriginalMethod &&
+                            originalMethod != "GET" &&
+                            originalMethod != "HEAD" &&
+                            responseText.trimStart().startsWith("<")
+                        ) {
+                            currentUrl = originalUrl
+                            currentMethod = originalMethod
+                            currentBody = originalBody
+                            replayedOriginalMethod = true
+                            continue
+                        }
+                        break
+                    }
+                    resJson.put("ok", code in 200..299)
+                    resJson.put("status", code)
+                    resJson.put("text", responseText)
+                } catch (e: Exception) {
+                    resJson.put("ok", false)
+                    resJson.put("status", 0)
+                    resJson.put("error", e.message ?: "Network error")
+                }
+
+                val script = "window.__androidHttpCallback && window.__androidHttpCallback(" +
+                    JSONObject.quote(requestId) + ", " + resJson.toString() + ");"
+                runOnUiThread {
+                    webView.evaluateJavascript(script, null)
+                }
+            }.start()
+        }
+    }
+}
